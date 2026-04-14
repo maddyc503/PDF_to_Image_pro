@@ -1,0 +1,38 @@
+from pdf2image import convert_from_path
+import os
+
+pdf_folder = r"C:\Users\Mkaushal\OneDrive - SystraGroup\Projects_Onedrive\23_4_Cork\26_03\OT09_LAM_32_STCEFG059_Mappings"
+output_folder = os.path.join(pdf_folder, "images")
+
+poppler_path = r"C:\poppler\Library\bin"
+
+# Check path exists
+if not os.path.exists(pdf_folder):
+    print("❌ Folder not found. Fix path.")
+    exit()
+
+# Create output folder
+os.makedirs(output_folder, exist_ok=True)
+
+for file in os.listdir(pdf_folder):
+    if file.lower().endswith(".pdf"):
+        pdf_path = os.path.join(pdf_folder, file)
+        print(f"Processing: {file}")
+
+        try:
+            pages = convert_from_path(
+                pdf_path,
+                dpi=300,
+                poppler_path=poppler_path,
+                use_pdftocairo=True   # 🔥 IMPORTANT FIX
+            )
+
+            for i, page in enumerate(pages):
+                output_path = os.path.join(
+                    output_folder,
+                    f"{os.path.splitext(file)[0]}_page_{i+1}.png"
+                )
+                page.save(output_path, "PNG")
+
+        except Exception as e:
+            print(f"❌ Error in {file}: {e}")
