@@ -1,38 +1,253 @@
-from pdf2image import convert_from_path
+"""
+pdf_to_images.py
+----------------
+Batch-converts all PDFs in a folder to PNG images.
+
+Usage:
+    python pdf_to_images.py                         # prompts for all inputs
+    python pdf_to_images.py --pdf-folder "C:/pdfs"  # skip folder prompt
+    python pdf_to_images.py --help                  # show all options
+
+Requirements:
+    pip install pdf2image
+    Poppler installed and path provided when prompted (or via --poppler-path)
+"""
+
 import os
+import sys
+import logging
+import argparse
+from pathlib import Path
+from datetime import datetime
 
-pdf_folder = r"C:\Users\Mkaushal\OneDrive - SystraGroup\Projects_Onedrive\23_4_Cork\26_03\OT09_LAM_32_STCEFG059_Mappings"
-output_folder = os.path.join(pdf_folder, "images")
+from pdf2image import convert_from_path
 
-poppler_path = r"C:\poppler\Library\bin"
 
-# Check path exists
-if not os.path.exists(pdf_folder):
-    print("❌ Folder not found. Fix path.")
-    exit()
+# ---------------------------------------------------------------------------
+# Logging setup — writes to both console and a timestamped log file
+# ---------------------------------------------------------------------------
 
-# Create output folder
-os.makedirs(output_folder, exist_ok=True)
+def setup_logging(log_dir: Path) -> logging.Logger:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_file = log_dir / f"pdf_conversion_{timestamp}.log"
 
-for file in os.listdir(pdf_folder):
-    if file.lower().endswith(".pdf"):
-        pdf_path = os.path.join(pdf_folder, file)
-        print(f"Processing: {file}")
+    logger = logging.getLogger("pdf_converter")
+    logger.setLevel(logging.DEBUG)
 
+    fmt = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
+
+    # Console handler
+    ch = logging.StreamHandler()
+    ch.setLevel(logging.INFO)
+    ch.setFormatter(fmt)
+
+    # File handler
+    fh = logging.FileHandler(log_file, encoding="utf-8")
+    fh.setLevel(logging.DEBUG)
+    fh.setFormatter(fmt)
+
+    logger.addHandler(ch)
+    logger.addHandler(fh)
+
+    logger.info(f"Log file: {log_file}")
+    return logger
+
+
+# ---------------------------------------------------------------------------
+# Input helpers
+# ---------------------------------------------------------------------------
+
+def prompt_path(prompt_text: str, must_exist: bool = True) -> Path:
+    """Prompt the user for a path, with basic validation."""
+    while True:
+        raw = input(prompt_text).strip().strip('"').strip("'")
+        if not raw:
+            print("  ⚠  Path cannot be empty. Please try again.")
+            continue
+        path = Path(raw)
+        if must_exist and not path.exists():
+            print(
+                f"  ⚠  Path not found: {path}\n     Please check and try again.")
+            continue
+        return path
+
+
+def prompt_dpi() -> int:
+    """Prompt the user for DPI, defaulting to 300."""
+    while True:
+        raw = input("Enter DPI for output images [default: 300]: ").strip()
+        if not raw:
+            return 300
+        if raw.isdigit() and 72 <= int(raw) <= 600:
+            return int(raw)
+        print("  ⚠  Please enter a number between 72 and 600.")
+
+
+# ---------------------------------------------------------------------------
+# Core conversion
+# ---------------------------------------------------------------------------
+
+def convert_pdf(
+    pdf_path: Path,
+    output_dir: Path,
+    poppler_path: Path,
+    dpi: int,
+    skip_existing: bool,
+    logger: logging.Logger,
+) -> tuple[int, int]:
+    """
+    Convert a single PDF to PNGs.
+    Returns (pages_saved, pages_skipped).
+    """
+    base_name = pdf_path.stem
+    saved = 0
+    skipped = 0
+
+    # Determine page count first (cheap call)
+    try:
+        pages = convert_from_path(
+            str(pdf_path),
+            dpi=dpi,
+            poppler_path=str(poppler_path),
+            use_pdftocairo=True,
+        )
+    except Exception as e:
+        logger.error(f"Failed to read '{pdf_path.name}': {e}")
+        raise
+
+    for i, page in enumerate(pages):
+        output_path = output_dir / f"{base_name}_page_{i + 1}.png"
+
+        if skip_existing and output_path.exists():
+            logger.debug(f"  Skipping (exists): {output_path.name}")
+            skipped += 1
+            continue
+
+        page.save(str(output_path), "PNG")
+        logger.debug(f"  Saved: {output_path.name}")
+        saved += 1
+
+    return saved, skipped
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Batch convert PDFs to PNG images.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--pdf-folder",   help="Folder containing PDF files")
+    parser.add_argument(
+        "--output-folder", help="Output folder for PNGs (default: <pdf-folder>/images)")
+    parser.add_argument("--poppler-path", help="Path to Poppler bin directory")
+    parser.add_argument("--dpi",          type=int,
+                        help="Output image DPI (72–600, default: 300)")
+    parser.add_argument("--no-skip",      action="store_true",
+                        help="Re-process files even if PNGs already exist")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+
+    print("\n=== PDF → PNG Batch Converter ===\n")
+
+    # --- PDF folder ---
+    if args.pdf_folder:
+        pdf_folder = Path(args.pdf_folder)
+        if not pdf_folder.exists():
+            print(f"❌ --pdf-folder not found: {pdf_folder}")
+            sys.exit(1)
+    else:
+        pdf_folder = prompt_path(
+            "Enter the folder path containing your PDFs:\n> ", must_exist=True)
+
+    # --- Output folder ---
+    if args.output_folder:
+        output_folder = Path(args.output_folder)
+    else:
+        default_out = pdf_folder / "images"
+        raw = input(f"\nEnter output folder path [default: {default_out}]:\n> ").strip(
+        ).strip('"').strip("'")
+        output_folder = Path(raw) if raw else default_out
+
+    output_folder.mkdir(parents=True, exist_ok=True)
+
+    # --- Poppler path ---
+    if args.poppler_path:
+        poppler_path = Path(args.poppler_path)
+        if not poppler_path.exists():
+            print(f"❌ --poppler-path not found: {poppler_path}")
+            sys.exit(1)
+    else:
+        poppler_path = prompt_path(
+            "\nEnter path to Poppler bin folder\n"
+            "  (e.g. C:\\poppler\\Library\\bin  or  /usr/bin):\n> ",
+            must_exist=True,
+        )
+
+    # --- DPI ---
+    dpi = args.dpi if args.dpi else prompt_dpi()
+
+    # --- Skip existing ---
+    skip_existing = not args.no_skip
+
+    # --- Setup logging ---
+    logger = setup_logging(output_folder / "logs")
+    logger.info(f"PDF folder    : {pdf_folder}")
+    logger.info(f"Output folder : {output_folder}")
+    logger.info(f"Poppler path  : {poppler_path}")
+    logger.info(f"DPI           : {dpi}")
+    logger.info(f"Skip existing : {skip_existing}")
+
+    # --- Discover PDFs ---
+    # sorted for deterministic order
+    pdf_files = sorted(pdf_folder.glob("*.pdf"))
+    # handle uppercase extension on Linux
+    pdf_files += sorted(pdf_folder.glob("*.PDF"))
+    pdf_files = sorted(set(pdf_files))             # deduplicate + re-sort
+
+    if not pdf_files:
+        logger.warning("No PDF files found in the specified folder.")
+        sys.exit(0)
+
+    logger.info(f"\nFound {len(pdf_files)} PDF(s). Starting conversion...\n")
+
+    # --- Process ---
+    total_saved = 0
+    total_skipped = 0
+    failed_files = []
+
+    for pdf_path in pdf_files:
+        logger.info(f"📄 {pdf_path.name}")
         try:
-            pages = convert_from_path(
-                pdf_path,
-                dpi=300,
-                poppler_path=poppler_path,
-                use_pdftocairo=True   # 🔥 IMPORTANT FIX
+            saved, skipped = convert_pdf(
+                pdf_path, output_folder, poppler_path, dpi, skip_existing, logger
             )
+            total_saved += saved
+            total_skipped += skipped
+            logger.info(f"   ✅ {saved} page(s) saved, {skipped} skipped.")
+        except Exception:
+            failed_files.append(pdf_path.name)
 
-            for i, page in enumerate(pages):
-                output_path = os.path.join(
-                    output_folder,
-                    f"{os.path.splitext(file)[0]}_page_{i+1}.png"
-                )
-                page.save(output_path, "PNG")
+    # --- Summary ---
+    logger.info("\n" + "=" * 40)
+    logger.info(f"Conversion complete.")
+    logger.info(
+        f"  PDFs processed : {len(pdf_files) - len(failed_files)}/{len(pdf_files)}")
+    logger.info(f"  Pages saved    : {total_saved}")
+    logger.info(f"  Pages skipped  : {total_skipped}")
+    if failed_files:
+        logger.warning(f"  Failed ({len(failed_files)}):")
+        for f in failed_files:
+            logger.warning(f"    - {f}")
+    logger.info("=" * 40)
 
-        except Exception as e:
-            print(f"❌ Error in {file}: {e}")
+
+if __name__ == "__main__":
+    main()
